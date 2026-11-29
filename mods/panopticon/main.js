@@ -273,7 +273,9 @@ async function toggle(overlay, cx) {
 
 // Herdr's default tab naming, applied to each tile's terminal. Keep this mod self-contained:
 // custom names stay; unnamed/program-named agents follow a meaningful, cleaned live title.
-function sessionName(tab, program, title, address) {
+// A title such as "pi - herdr-panopticon" names one agent with just its first segment;
+// when a space has more than one pane, keep the full title so the panes stay distinguishable.
+export function sessionName(tab, program, title, address, paneCount = 1) {
   const prog = program.name;
   const named = tab.named ?? Boolean(tab.name && !/^\d+$/.test(tab.name));
   const base = named ? tab.name : prog;
@@ -282,7 +284,11 @@ function sessionName(tab, program, title, address) {
   // Inspect the raw title too: cleaning strips a path's leading ~ or /.
   const path = /^[~/]|^[A-Za-z]:\\/.test((title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== address && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== program.key;
-  return (!named || tab.name === prog) && telling ? live : base;
+  if ((!named || tab.name === prog) && telling) {
+    if (paneCount > 1) return live;
+    return live.split(/\s+(?:-|–|—)\s+/u)[0].trim() || live;
+  }
+  return base;
 }
 
 // Presentation only: keep the source names, addresses, ownership and ordering intact.
@@ -294,9 +300,50 @@ export function sessionCaptions(items, allSpaces, allPanes, allAgents, allTermin
   };
   const agentByAddress = index(allAgents, "address"), paneByAddress = index(allPanes, "terminal");
   const terminalByAddress = index(allTerminals, "address"), locations = new Map();
-  for (const space of allSpaces) for (const tab of space.tabs) {
-    if (!locations.has(tab.id)) locations.set(tab.id, { space, tab });
+  allSpaces.forEach((space, spaceIndex) => {
+    for (const tab of space.tabs) {
+      if (!locations.has(tab.id)) locations.set(tab.id, { space, tab, spaceIndex });
+    }
+  });
+
+  // Count real terminal panes in each tab and space.  Agent helpers don't own panes; a fallback
+  // item count covers metadata snapshots that omit plain or settled panes.  The larger scope
+  // reflects the user's space-level layout: a second pane anywhere in that space keeps a full title.
+  const tabPaneAddresses = new Map();
+  for (const pane of allPanes) {
+    if (!pane?.tab || !pane?.terminal) continue;
+    if (!tabPaneAddresses.has(pane.tab)) tabPaneAddresses.set(pane.tab, new Set());
+    tabPaneAddresses.get(pane.tab).add(pane.terminal);
   }
+  const tabPaneCounts = new Map([...tabPaneAddresses].map(([tab, addresses]) => [tab, addresses.size]));
+  const itemPaneAddresses = new Map();
+  for (const { address, tab } of items) {
+    if (!tab) continue;
+    const agent = agentByAddress.get(address), pane = paneByAddress.get(address);
+    if (pane?.pane || pane?.terminal || agent?.pane) {
+      if (!itemPaneAddresses.has(tab)) itemPaneAddresses.set(tab, new Set());
+      itemPaneAddresses.get(tab).add(address);
+    }
+  }
+  for (const [tab, addresses] of itemPaneAddresses) {
+    tabPaneCounts.set(tab, Math.max(tabPaneCounts.get(tab) || 0, addresses.size));
+  }
+  const fallbackPaneAddresses = new Map();
+  for (const { address, tab } of items) {
+    if (!tab || tabPaneAddresses.has(tab)) continue;
+    if (!fallbackPaneAddresses.has(tab)) fallbackPaneAddresses.set(tab, new Set());
+    fallbackPaneAddresses.get(tab).add(address);
+  }
+  for (const [tab, addresses] of fallbackPaneAddresses) {
+    tabPaneCounts.set(tab, Math.max(tabPaneCounts.get(tab) || 0, addresses.size));
+  }
+  const spacePaneCounts = new Map();
+  for (const [tab, count] of tabPaneCounts) {
+    const location = locations.get(tab);
+    if (!location) continue;
+    spacePaneCounts.set(location.spaceIndex, (spacePaneCounts.get(location.spaceIndex) || 0) + count);
+  }
+
   const counts = new Map();
   const captions = items.map(({ address, tab }) => {
     const a = agentByAddress.get(address), p = paneByAddress.get(address), term = terminalByAddress.get(address);
@@ -307,10 +354,14 @@ export function sessionCaptions(items, allSpaces, allPanes, allAgents, allTermin
     const icon = programInfo?.icon || null, tint = Boolean(programInfo?.tint);
     const program = a?.program?.name || p?.program?.name || term?.program?.name || term?.name || "Agent";
     const title = a?.title || p?.title || term?.title || term?.name || program;
-    const name = sessionName({ name: tabName, named: owner?.tab.named }, { ...programInfo, name: program }, title, address);
+    const paneCount = Math.max(tabPaneCounts.get(tab) || 1,
+      spacePaneCounts.get(owner?.spaceIndex) || 1);
+    const name = sessionName({ name: tabName, named: owner?.tab.named }, { ...programInfo, name: program }, title, address, paneCount);
     const status = a?.status || p?.status || term?.status;
     const pane = a?.pane || p?.pane || null, helper = !pane;
-    const detail = [spaceName, helper ? `${program} helper` : name === program ? "" : program]
+    const nameIdentifiesHarness = name.toLowerCase() === program.toLowerCase()
+      || (programInfo?.key && name.toLowerCase() === String(programInfo.key).toLowerCase());
+    const detail = [spaceName, helper ? `${program} helper` : nameIdentifiesHarness ? "" : program]
       .filter(Boolean).join(" · ");
     const context = [program, [spaceName, name].filter(Boolean).join(" / "), address].join(" · ");
     const destination = pane ? "Go to original pane" : "Peek at agent";
