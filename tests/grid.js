@@ -196,6 +196,36 @@ export default class GridChecks extends View {
     const iconless = automatic("my-task", autoTab, { ...claude, icon: null });
     equal("programs without an icon keep their title", [iconless.name, iconless.icon], ["my-task", null]);
     equal("raw live titles remain in the tooltip", automatic("✦ [web] login").tooltip.includes("✦ [web] login"), true);
+    equal("a lone pane names itself from the first title segment",
+      automatic("pi - herdr-panopticon").name, "pi");
+    const lonePi = automatic("pi - herdr-panopticon", autoTab, pi);
+    equal("the lone harness name does not repeat Pi in metadata",
+      [lonePi.name, lonePi.detail], ["pi", "Beacon"]);
+
+    const splitTab = { id: "split", name: "2", named: false };
+    const splitSpaces = [{ name: "Beacon", tabs: [splitTab] }];
+    const splitItems = [{ address: "split/1", tab: "split" }, { address: "split/2", tab: "split" }];
+    const splitPanes = [
+      { terminal: "split/1", tab: "split", pane: "split/p1", program: claude, title: "pi - herdr-panopticon" },
+      { terminal: "split/2", tab: "split", pane: "split/p2", program: claude, title: "pi - dotfiles" },
+    ];
+    equal("multiple panes keep full titles for disambiguation",
+      sessionCaptions(splitItems, splitSpaces, splitPanes, [], []).map(c => c.name),
+      ["pi - herdr-panopticon", "pi - dotfiles"]);
+
+    const twoTabs = [
+      { id: "left", name: "2", named: false },
+      { id: "right", name: "3", named: false },
+    ];
+    const twoTabSpaces = [{ name: "Beacon", tabs: twoTabs }];
+    const twoTabItems = [{ address: "left/1", tab: "left" }, { address: "right/1", tab: "right" }];
+    const twoTabPanes = [
+      { terminal: "left/1", tab: "left", pane: "left/p1", program: claude, title: "pi - herdr-panopticon" },
+      { terminal: "right/1", tab: "right", pane: "right/p1", program: claude, title: "pi - dotfiles" },
+    ];
+    equal("multiple panes in one space keep full titles",
+      sessionCaptions(twoTabItems, twoTabSpaces, twoTabPanes, [], []).map(c => c.name),
+      ["pi - herdr-panopticon", "pi - dotfiles"]);
 
     const autoItems = [{ address: "auto/1", tab: "auto" }, { address: "auto/2", tab: "auto" },
       { address: "auto/helper", tab: "auto" }];

@@ -6,7 +6,7 @@
 - Grid titles show each terminal's harness icon, including helpers, using the same size and theme-aware rendering as regular pane headers.
 
 ### Changed
-- Grid captions follow the default view's naming rules: custom tab names stay, while unnamed or program-named agents use cleaned-up live session titles, falling back to the program name. Title changes never move tiles.
+- Grid captions follow the default view's naming rules: custom tab names stay, while unnamed or program-named agents use cleaned-up live session titles, falling back to the program name. One pane in a space uses the first segment of an informative title (for example, `pi - herdr-panopticon` becomes `pi`), while spaces with multiple panes keep full titles for disambiguation. Title changes never move tiles.
 - The installer defaults to `v0.5.0`.
 
 ## 0.4.1 — 2026-11-22
