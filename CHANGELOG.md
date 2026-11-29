@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Clicking a terminal tile in the Panopticon grid now updates the active selection and Back leaves to that tile's original pane or helper.
+
 ## 0.5.0 — 2026-11-22
 
 ### Added
