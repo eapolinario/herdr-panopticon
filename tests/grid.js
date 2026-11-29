@@ -1,7 +1,8 @@
 import { View, div } from "gpui-kit";
 import {
   BRAND_GEOMETRY, GRID_LAYOUT_VERSION, brandMark, captionRow, gridLayout, gridNavigationAddress,
-  gridNavigationCommand, gridSelectedAddress, gridSessionDestination, gridSessions, sessionCaptions,
+  gridNavigationCommand, gridSelectedAddress, gridSessionDestination, gridSessions, gridActiveAddress,
+  sessionCaptions,
 } from "./panopticon.js";
 
 function equal(label, actual, expected) {
@@ -85,6 +86,12 @@ export default class GridChecks extends View {
       gridSelectedAddress(moving, null, "missing"),
       gridSelectedAddress([], "b", "d"),
     ], ["b", "d", "a", null]);
+    equal("a clicked grid terminal wins over the remembered tile", [
+      gridActiveAddress(moving, "c", "b"),
+      gridActiveAddress(moving, "missing", "b"),
+      gridActiveAddress(moving, null, "b"),
+      gridActiveAddress([], "b", "d"),
+    ], ["c", "b", "b", null]);
     equal("grid session destination returns the original pane",
       gridSessionDestination([{ address: "b", tab: "tab-b" }],
         [{ terminal: "b", pane: "pane-b" }], [{ address: "b", pane: "pane-agent-b" }], "b"),

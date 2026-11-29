@@ -104,6 +104,12 @@ export function gridSelectedAddress(items, preferredAddress = null, rememberedAd
   return items[0].address;
 }
 
+// While the grid owns focus, Herdr's actual focused terminal block is stronger than stale
+// shared state. It wins for captions, keyboard navigation, and leaving the grid.
+export function gridActiveAddress(items, actualAddress = null, rememberedAddress = null) {
+  return gridSelectedAddress(items, actualAddress, rememberedAddress);
+}
+
 export function gridSessionDestination(items, allPanes, allAgents, address) {
   if (!address || !Array.isArray(items)) return null;
   const item = items.find(item => item.address === address);
@@ -232,7 +238,7 @@ const back = (cx, address = null) => {
   if (cx) restoreGridNavigation(cx);
   const items = sessions();
   const remembered = shared(FOCUS_ADDRESS);
-  const selected = gridSelectedAddress(items, address || remembered || null, focused()?.terminal);
+  const selected = gridActiveAddress(items, address || focused()?.terminal || null, remembered);
   if (selected) setShared(FOCUS_ADDRESS, selected);
   run("layout.switch", { name: previousLayout() });
   if (selected) focusGridSession(selected);
@@ -402,7 +408,7 @@ function caption(item, t) {
   const items = Array.isArray(saved) ? saved : [item];
   const snapshot = [spaces(), panes(), agents(), terminals()];
   const actualAddress = focused()?.terminal || null;
-  const focusedAddress = gridSelectedAddress(items, shared(FOCUS_ADDRESS), actualAddress);
+  const focusedAddress = gridActiveAddress(items, actualAddress, shared(FOCUS_ADDRESS));
   const c = sessionCaptions(items, ...snapshot, focusedAddress).find(c => c.address === item.address)
     || sessionCaptions([item], ...snapshot, focusedAddress)[0];
   if (c.focused) setShared(FOCUS_ADDRESS, c.address);
@@ -438,7 +444,7 @@ export default class Panopticon extends View {
       return;
     }
     const items = sessions();
-    const current = gridSelectedAddress(items, shared(FOCUS_ADDRESS), focused()?.terminal);
+    const current = gridActiveAddress(items, focused()?.terminal, shared(FOCUS_ADDRESS));
     const next = gridNavigationAddress(items, direction, current);
     if (next) {
       setShared(FOCUS_ADDRESS, next);
