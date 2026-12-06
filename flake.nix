@@ -44,6 +44,7 @@
               gnugrep
               gnused
               shellcheck
+              nodejs
               nixfmt
               python
               chromium
@@ -133,6 +134,7 @@
                   pkgs.findutils
                   pkgs.gnugrep
                   pkgs.gnused
+                  pkgs.nodejs
                 ];
               }
               ''

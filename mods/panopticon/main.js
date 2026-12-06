@@ -2,15 +2,26 @@ import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   agents, appHome, checking, closeOverlay, focused, keys, layout, layouts, nextCommand, notify, panes,
-  props, readTextFile, run, setShared, shared, spaces, terminals, theme, writeTextFile,
+  openOverlay, props, readTextFile, run, setShared, shared, spaces, terminals, theme, writeTextFile,
 } from "herdr";
 
 // One entry file: Herdr confines relative imports to the mod directory, including through Stow links.
 const NAME = "panopticon";
 const ROOT = "panopticon-agent-grid";
 const RETURN_TO = "panopticon.returnLayout";
+const RETURN_FOCUS = "panopticon.returnFocus";
 const FOCUS_ADDRESS = "panopticon.focusAddress";
-export const GRID_LAYOUT_VERSION = 1;
+const GRID_ORDER = "panopticon.order";
+const GRID_ORDER_STORAGE = "panopticon.sessionOrder";
+const GRID_DRAG = "panopticon.drag";
+const GRID_DROP_TARGET = "panopticon.dropTarget";
+const GRID_CLICK_SUPPRESS = "panopticon.clickSuppress";
+const GRID_PANE_BOUNDS = "panopticon.paneBounds";
+export const GRID_LAYOUT_VERSION = 2;
+export const GRID_PANE_GHOST_WIDTH = 360;
+export const GRID_PANE_GHOST_HEIGHT = 240;
+let gridDragOverlay = null;
+let gridDragOverlayTarget = null;
 const statusLabel = { working: "Working", blocked: "Needs you", error: "Needs you", done: "Done", idle: "Idle" };
 
 // Single source for the native mark and branding/build.py. Keep the object valid JSON.
@@ -95,7 +106,19 @@ export function gridSessions(allSpaces, allPanes, allAgents, allTerminals) {
   for (const p of allPanes) if (p.terminal && tabs.has(p.tab)) visit(p.terminal, p.tab, p);
   return result;
 }
-const sessions = () => gridSessions(spaces(), panes(), agents(), terminals());
+const gridStoredOrder = () => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(GRID_ORDER_STORAGE) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter(address => typeof address === "string") : [];
+  } catch {
+    return [];
+  }
+};
+const gridCurrentOrder = () => {
+  const current = shared(GRID_ORDER);
+  return Array.isArray(current) ? current : gridStoredOrder();
+};
+const sessions = () => gridOrderedSessions(gridSessions(spaces(), panes(), agents(), terminals()), gridCurrentOrder());
 
 export function gridSelectedAddress(items, preferredAddress = null, rememberedAddress = null) {
   if (!Array.isArray(items) || !items.length) return null;
@@ -121,8 +144,138 @@ export function gridSessionDestination(items, allPanes, allAgents, address) {
   return item.tab ? { tab: item.tab, terminal: address } : null;
 }
 
-const sameSessions = (a, b) => Array.isArray(a) && a.length === b.length &&
+const sameSessions = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
   a.every((s, i) => s.address === b[i].address && s.tab === b[i].tab);
+
+// Keep this mod's mouse order without treating live title/status changes as membership changes.
+// Unlisted addresses append in model order, while gone addresses drop out and can return naturally.
+export function gridOrderedSessions(items, order) {
+  if (!Array.isArray(items) || !items.length) return [];
+  if (!Array.isArray(order) || !order.length) return items.slice();
+  const byAddress = new Map(items.map(item => [item.address, item]));
+  const result = [];
+  for (const address of order) {
+    const item = byAddress.get(address);
+    if (item && !result.some(existing => existing.address === address)) result.push(item);
+  }
+  for (const item of items) if (!result.some(existing => existing.address === item.address)) result.push(item);
+  return result;
+}
+
+export function gridSwapAddress(items, sourceAddress, targetAddress) {
+  if (!Array.isArray(items) || sourceAddress === targetAddress) return Array.isArray(items) ? items.slice() : [];
+  const sourceIndex = items.findIndex(item => item.address === sourceAddress);
+  const targetIndex = items.findIndex(item => item.address === targetAddress);
+  if (sourceIndex < 0 || targetIndex < 0) return items.slice();
+  const result = items.slice();
+  [result[sourceIndex], result[targetIndex]] = [result[targetIndex], result[sourceIndex]];
+  return result;
+}
+
+export function gridPaneGeometry(items, viewport = null, source = null) {
+  if (!Array.isArray(items) || !items.length) return {};
+  const width = Number.isFinite(viewport?.width) ? viewport.width : 1920;
+  const height = Number.isFinite(viewport?.height) ? viewport.height : 1080;
+  const columns = Math.ceil(Math.sqrt(items.length));
+  const rows = Math.ceil(items.length / columns);
+  const outer = 4, gap = 4, toolbar = 34;
+  let paneWidth = Math.max(1, (width - outer * 2 - gap * (columns - 1)) / columns);
+  let paneHeight = Math.max(1, (height - toolbar - outer * 2 - gap * rows) / rows);
+  let left = outer, top = outer + toolbar + gap;
+  const index = items.findIndex(item => item.address === source?.address);
+  const bounds = source?.bounds;
+  if (index >= 0 && Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y) &&
+    Number.isFinite(bounds?.width) && bounds.width > 0) {
+    // Anchor to the actual caption: native window chrome/zoom can offset the grid.
+    const row = Math.floor(index / columns), column = index % columns;
+    const border = source.focused ? 2 : 1;
+    paneWidth = bounds.width + border * 2;
+    left = bounds.x - border - column * (paneWidth + gap);
+    const sourceTop = bounds.y - border;
+    paneHeight = Math.max(1, (height - outer - sourceTop - gap * (rows - row - 1)) / (rows - row));
+    top = sourceTop - row * (paneHeight + gap);
+  }
+  const result = {};
+  items.forEach((item, index) => {
+    const column = index % columns, row = Math.floor(index / columns);
+    result[item.address] = {
+      x: left + column * (paneWidth + gap),
+      y: top + row * (paneHeight + gap),
+      width: paneWidth,
+      height: paneHeight,
+    };
+  });
+  return result;
+}
+
+export function gridPaneBoundsTarget(paneBounds, pointer, viewport = null) {
+  if (!paneBounds || !pointer) return null;
+  const entries = Object.entries(paneBounds).map(([address, bounds]) => ({ address, ...bounds }))
+    .filter(entry => entry.address && Number.isFinite(entry.x) && Number.isFinite(entry.y)
+      && Number.isFinite(entry.width) && entry.width > 0);
+  if (!entries.length) return null;
+  const rowTops = [...new Set(entries.map(entry => entry.y))].sort((a, b) => a - b);
+  const viewportBottom = viewport && Number.isFinite(viewport.height) ? viewport.height - 4 : 1080;
+  const target = entries.find(entry => {
+    let bottom;
+    if (Number.isFinite(entry.height) && entry.height > 52) bottom = entry.y + entry.height;
+    else {
+      const nextTop = rowTops.find(top => top > entry.y);
+      bottom = nextTop ? nextTop - 4 : viewportBottom;
+    }
+    if (pointer.y < entry.y || pointer.y > bottom) return false;
+    return pointer.x >= entry.x && pointer.x <= entry.x + entry.width;
+  });
+  return target ? { address: target.address, placement: "swap" } : null;
+}
+
+function persistGridOrder(items) {
+  const order = items.map(item => item.address);
+  try { localStorage.setItem(GRID_ORDER_STORAGE, JSON.stringify(order)); } catch {}
+  setShared(GRID_ORDER, order);
+}
+
+function closeGridDragOverlay() {
+  if (gridDragOverlay !== null) {
+    try { closeOverlay(gridDragOverlay); } catch {}
+  }
+  gridDragOverlay = null;
+  gridDragOverlayTarget = null;
+}
+
+function finishGridDrag(cx, e = null) {
+  closeGridDragOverlay();
+  const drag = shared(GRID_DRAG);
+  if (!drag) return;
+  let drop = null;
+  if (drag.active && e) {
+    let viewport = null;
+    try { viewport = window.viewport_size(); } catch {}
+    drop = gridPaneBoundsTarget(shared(GRID_PANE_BOUNDS), e.position, viewport);
+  }
+  setShared(GRID_DRAG, null);
+  setShared(GRID_DROP_TARGET, null);
+  setShared(GRID_PANE_BOUNDS, null);
+  if (drag.active) {
+    const addresses = drop?.address ? [drag.source, drop.address] : [drag.source];
+    const suppress = { addresses, at: Date.now() };
+    setShared(GRID_CLICK_SUPPRESS, suppress);
+    cx.timer.after(750, () => {
+      const current = shared(GRID_CLICK_SUPPRESS);
+      if (current?.at === suppress.at) setShared(GRID_CLICK_SUPPRESS, null);
+    });
+    if (drop?.address && drop.address !== drag.source) {
+      const swapped = gridSwapAddress(sessions(), drag.source, drop.address);
+      persistGridOrder(swapped);
+    }
+    const originalFocus = gridDragFocusAddress(drag);
+    if (originalFocus) {
+      if (sessions().some(item => item.address === originalFocus)) setShared(FOCUS_ADDRESS, originalFocus);
+      cx.timer.after(16, () => run("pane.focus", { terminal: originalFocus }));
+    }
+  }
+  cx.notify();
+}
 
 const block = (id, content, extra = {}) => ({ id, type: "block", content, ...extra });
 const panel = (role, data = {}) => ({ mod: NAME, props: { role, ...data } });
@@ -149,6 +302,26 @@ export function gridLayout(items) {
   }
   if (!items.length) children.push(block("panopticon-empty", panel("empty")));
   return { id: ROOT, type: "column", resizable: false, padding: 4, gap: 4, font_size: 12, children };
+}
+
+export function gridPreviewLayout(address) {
+  if (!address) return null;
+  return {
+    id: "panopticon-drag-preview",
+    type: "column",
+    resizable: false,
+    padding: 0,
+    gap: 0,
+    font_size: 12,
+    background: "canvas",
+    border: { width: 2, color: "accent" },
+    radius: 10,
+    shadow: "lg",
+    children: [
+      block("panopticon-drag-preview-caption", panel("ghost-caption", { address }), { size: { px: 34 } }),
+      block("panopticon-drag-preview-terminal", { terminal: address }),
+    ],
+  };
 }
 
 export function gridNavigationAddress(items, direction, currentAddress = null) {
@@ -240,12 +413,17 @@ const back = (cx, address = null) => {
   const remembered = shared(FOCUS_ADDRESS);
   const selected = gridActiveAddress(items, address || focused()?.terminal || null, remembered);
   if (selected) setShared(FOCUS_ADDRESS, selected);
+  setShared(RETURN_FOCUS, null);
   run("layout.switch", { name: previousLayout() });
   if (selected) focusGridSession(selected);
 };
 
 async function toggle(overlay, cx) {
   const from = shared("layout") || "main";
+  if (from !== NAME) {
+    const captured = focused()?.terminal || null;
+    if (captured) setShared(RETURN_FOCUS, captured);
+  }
   if (from === NAME && owned(layout())) { closeOverlay(overlay); back(cx); return; }
   try {
     // Machine/session IDs are ephemeral. Create only our private runtime layout, never a Stow
@@ -383,10 +561,115 @@ export function sessionCaptions(items, allSpaces, allPanes, allAgents, allTermin
   }));
 }
 
-export function captionRow(c, t) {
-  return h_flex().id(`caption-${c.address}`).size_full().px(7).gap(6).items_center().bg(c.focused ? t.selected : t.chrome)
-    .text_size(12).cursor_pointer().hover(el => el.bg(t.hover)).tooltip(c.tooltip)
+export function gridDragVisual(drag, address) {
+  const held = Boolean(drag?.source === address);
+  return { held, dragging: held && Boolean(drag.active) };
+}
+
+export function gridDragFocusAddress(drag) {
+  return drag?.capturedFocus || drag?.originalFocus || drag?.source || null;
+}
+
+export function gridGhostCardPosition(bounds, viewport = null) {
+  const viewportWidth = Number.isFinite(viewport?.width) ? viewport.width : 1920;
+  const viewportHeight = Number.isFinite(viewport?.height) ? viewport.height : 1080;
+  const wantedLeft = bounds.x + (bounds.width - GRID_PANE_GHOST_WIDTH) / 2;
+  const wantedTop = bounds.y + (bounds.height - GRID_PANE_GHOST_HEIGHT) / 2;
+  const left = Math.max(12, Math.min(wantedLeft, viewportWidth - GRID_PANE_GHOST_WIDTH - 12));
+  const top = Math.max(34, Math.min(wantedTop, viewportHeight - GRID_PANE_GHOST_HEIGHT - 12));
+  return { x: Math.round(left), y: Math.round(top) };
+}
+
+function openGridDragOverlay(source, target, paneBounds, pointer, viewport) {
+  // Herdr attaches a new terminal on openOverlay; keep it mounted within a tile and across gaps.
+  const destination = target?.address || gridDragOverlayTarget || source;
+  if (gridDragOverlayTarget === destination || !paneBounds?.[destination]) return;
+  const previous = paneBounds[gridDragOverlayTarget];
+  if (previous) {
+    // Ignore jitter near the old tile's edge for the preview only, never for the drop.
+    const slop = Math.min(12, previous.width / 4, previous.height / 4);
+    if (pointer.x >= previous.x - slop && pointer.x <= previous.x + previous.width + slop &&
+      pointer.y >= previous.y - slop && pointer.y <= previous.y + previous.height + slop) return;
+  }
+  closeGridDragOverlay();
+  try {
+    gridDragOverlay = openOverlay({
+      kind: "window",
+      frame: "none",
+      width: GRID_PANE_GHOST_WIDTH,
+      height: GRID_PANE_GHOST_HEIGHT,
+      at: gridGhostCardPosition(paneBounds[destination], viewport),
+      layout: gridPreviewLayout(source),
+    });
+    gridDragOverlayTarget = destination;
+  } catch {
+    closeGridDragOverlay();
+  }
+}
+
+function updateGridDragPointer(e, cx) {
+  const drag = shared(GRID_DRAG);
+  if (!drag) return;
+  if (e.pressed_button !== "left") { finishGridDrag(cx); return; }
+  if (!drag.active) {
+    const dx = e.position.x - drag.start.x, dy = e.position.y - drag.start.y;
+    if (dx * dx + dy * dy < 36) return;
+    setShared(GRID_DRAG, { ...drag, active: true });
+  }
+
+  let viewport = null;
+  try { viewport = window.viewport_size(); } catch {}
+  const paneBounds = shared(GRID_PANE_BOUNDS);
+  const target = gridPaneBoundsTarget(paneBounds, e.position, viewport);
+  const current = shared(GRID_DROP_TARGET);
+  if (target) {
+    if (!current || current.address !== target.address || current.placement !== target.placement) setShared(GRID_DROP_TARGET, target);
+  } else if (current) setShared(GRID_DROP_TARGET, null);
+  openGridDragOverlay(drag.source, target, paneBounds, e.position, viewport);
+}
+
+export function captionRow(c, t, items = null) {
+  const drag = shared(GRID_DRAG);
+  const drop = shared(GRID_DROP_TARGET);
+  const visual = gridDragVisual(drag, c.address);
+  const { held, dragging } = visual;
+  return h_flex().id(`caption-${c.address}`).relative().size_full().px(7).gap(6).items_center().bg(c.focused ? t.selected : t.chrome)
+    .top(dragging ? -4 : held ? -1 : 0).spring("top", { response: 160, damping: 0.82 })
+    .opacity(dragging ? 0.72 : held ? 0.94 : 1).transition("opacity", { duration: 140, easing: "ease-out" })
+    .when(dragging, el => el.cursor_grabbing().shadow_lg().border(2).border_color(t.accent).rounded(6))
+    .when(held && !dragging, el => el.shadow_md().rounded(5).border_b(2).border_color(t.accent))
+    .when(!held, el => el.cursor_grab())
+    .on_mouse_down("left", (e, cx) => {
+      cx.stop_propagation();
+      setShared(GRID_CLICK_SUPPRESS, null);
+      const pointer = { x: e.position.x, y: e.position.y };
+      const capturedFocus = shared(RETURN_FOCUS) || shared(FOCUS_ADDRESS) || focused()?.terminal || c.address;
+      const dragState = {
+        source: c.address,
+        start: pointer,
+        capturedFocus,
+        active: false,
+      };
+      let viewport = null;
+      try { viewport = window.viewport_size(); } catch {}
+      setShared(GRID_PANE_BOUNDS, gridPaneGeometry(Array.isArray(items) ? items : sessions(), viewport,
+        { address: c.address, bounds: e.bounds, focused: c.focused }));
+      setShared(GRID_DRAG, dragState);
+      setShared(GRID_DROP_TARGET, null);
+      cx.notify();
+    })
+    .when(Boolean(drop?.address === c.address && drag?.active && drag.source !== c.address), el => el
+      .border(2).border_color(t.accent).rounded(6)
+      .child(div().absolute().top(4).right(6).px(5).py(1).rounded(4).bg(t.accent).text_color(t.accent_foreground).text_size(10).font_semibold().child("Swap")))
+    .text_size(12).hover(el => el.bg(t.hover)).tooltip(c.tooltip)
+    .when(dragging, el => el.child(div().absolute().top(4).right(6).px(5).py(1).rounded(4).bg(t.accent).text_color(t.accent_foreground).text_size(10).font_semibold().child("Moving")))
     .on_click((_e, cx) => {
+      const suppress = shared(GRID_CLICK_SUPPRESS);
+      if (shared(GRID_DRAG)?.active ||
+        (suppress?.addresses?.includes(c.address) && Date.now() - suppress.at < 750)) {
+        cx.stop_propagation();
+        return;
+      }
       setShared(FOCUS_ADDRESS, c.address);
       back(cx, c.address);
     })
@@ -412,16 +695,25 @@ function caption(item, t) {
   const c = sessionCaptions(items, ...snapshot, focusedAddress).find(c => c.address === item.address)
     || sessionCaptions([item], ...snapshot, focusedAddress)[0];
   if (c.focused) setShared(FOCUS_ADDRESS, c.address);
-  return captionRow(c, t);
+  return captionRow(c, t, items);
 }
 
 export default class Panopticon extends View {
   async close(cx) {
+    // Each caption/preview is a separate mod copy. Only the toolbar owns the gesture.
+    if (this.role !== "bar") return;
+    closeGridDragOverlay();
     restoreGridNavigation(cx);
+    setShared(GRID_PANE_BOUNDS, null);
+    setShared(GRID_DRAG, null);
+    setShared(GRID_DROP_TARGET, null);
+    setShared(GRID_CLICK_SUPPRESS, null);
+    setShared(RETURN_FOCUS, null);
   }
 
   init(_props, cx) {
     const { overlay, role } = props() ?? {};
+    this.role = role;
     this.handle = cx.focus_handle();
     if (overlay && !role && !checking()) cx.spawn(cx => toggle(overlay, cx));
     if (role === "bar" && !checking()) {
@@ -454,6 +746,21 @@ export default class Panopticon extends View {
 
   render() {
     const p = props() ?? {}, t = theme();
+    if (p.role === "ghost-caption") {
+      const drop = shared(GRID_DROP_TARGET);
+      const address = p.address;
+      const items = sessions();
+      const snapshot = [spaces(), panes(), agents(), terminals()];
+      const source = sessionCaptions(items, ...snapshot, shared(FOCUS_ADDRESS)).find(c => c.address === address);
+      const swapping = Boolean(drop?.address && drop.address !== address);
+      return h_flex().id("panopticon-drag-preview-caption").size_full().px(8).gap(8).items_center().bg(t.selected)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .when(Boolean(source?.icon), el => el.child(source.tint
+          ? svg(source.icon).size(14).flex_none().text_color(t.dim)
+          : image(source.icon).w(14).h(14).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(source?.name || address))
+        .child(div().flex_none().rounded(4).px(6).py(1).bg(t.accent).text_color(t.accent_foreground).text_size(10).font_semibold().child(swapping ? "Swap" : "Moving"));
+    }
     if (p.role === "caption") return caption(p, t);
     if (p.role === "spacer") return div();
     if (p.role === "bar") {
@@ -463,9 +770,14 @@ export default class Panopticon extends View {
       if (!checking() && shared("layout") === NAME && owned(layout()) &&
         (p.version !== GRID_LAYOUT_VERSION || !sameSessions(p.items, items))) {
         const key = JSON.stringify(items);
-        if (key !== this.pending) { this.pending = key; run("layout.set", { layout: gridLayout(items) }); }
+        if (key !== this.pending) {
+          this.pending = key;
+          run("layout.set", { layout: gridLayout(items) });
+        }
       } else this.pending = null;
       return h_flex().id("panopticon-bar").track_focus(this.handle).size_full().px(8).gap(12).items_center().bg(t.chrome).text_size(13)
+        .on_window_mouse_move((e, cx) => updateGridDragPointer(e, cx))
+        .on_window_mouse_up("left", (e, cx) => finishGridDrag(cx, e))
         .on_key_down((e, cx) => {
           if (!e.modifiers.alt) return;
           const direction = { left: "left", h: "left", right: "right", l: "right", up: "up", k: "up", down: "down", j: "down" }[e.key];

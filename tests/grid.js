@@ -2,7 +2,8 @@ import { View, div } from "gpui-kit";
 import {
   BRAND_GEOMETRY, GRID_LAYOUT_VERSION, brandMark, captionRow, gridLayout, gridNavigationAddress,
   gridNavigationCommand, gridSelectedAddress, gridSessionDestination, gridSessions, gridActiveAddress,
-  sessionCaptions,
+  gridDragVisual, gridDragFocusAddress, gridGhostCardPosition, gridPreviewLayout, gridPaneBoundsTarget, gridOrderedSessions,
+  gridSwapAddress, gridPaneGeometry, sessionCaptions,
 } from "./panopticon.js";
 
 function equal(label, actual, expected) {
@@ -33,7 +34,7 @@ export default class GridChecks extends View {
     equal("one live block per agent", nodes.flatMap(n => n.content?.terminal ? [n.content.terminal] : []),
       ["t2", "box/t1", "helper"]);
     equal("grid not attached to any tab", nodes.some(n => n.content?.tab), false);
-    equal("three agents in a 2×2 grid", tree.children.slice(1).map(row => [row.type, row.children.length]),
+    equal("three agents in a 2×2 grid", tree.children.slice(1).filter(row => row.type === "row").map(row => [row.type, row.children.length]),
       [["row", 2], ["row", 2]]);
     equal("no duplicate layout ids", new Set(nodes.map(n => n.id)).size, nodes.length);
     equal("space changes don't filter the grid", gridSessions(spaces.map(s => ({ ...s, active: !s.active })),
@@ -107,6 +108,89 @@ export default class GridChecks extends View {
       gridNavigationCommand(d)), ["left", "right", "up", "down", "left", "right", "up", "down"]);
     equal("grid navigation rejects unknown commands", gridNavigationCommand("tab.next"), null);
     equal("grid navigation empty", gridNavigationAddress([], "right", null), null);
+
+    equal("mouse order keeps a saved arrangement", gridOrderedSessions(moving,
+      ["d", "b", "a", "c"]), [moving[3], moving[1], moving[0], moving[2]]);
+    equal("mouse order appends new sessions in model order", gridOrderedSessions(
+      [...moving, { address: "e" }], ["d", "b", "a"]),
+      [moving[3], moving[1], moving[0], moving[2], { address: "e" }]);
+    equal("mouse order drops gone sessions and returns them by saved position", gridOrderedSessions(
+      [{ address: "a" }, { address: "c" }], ["c", "gone", "a"]),
+      [{ address: "c" }, { address: "a" }]);
+    equal("mouse swap ignores invalid or no-op moves", [
+      gridSwapAddress(moving, "a", "missing").map(item => item.address),
+      gridSwapAddress(moving, "b", "b").map(item => item.address),
+    ], [["a", "b", "c", "d"], ["a", "b", "c", "d"]]);
+    equal("mouse drag preserves the original terminal focus", [
+      gridDragFocusAddress({ source: "b", originalFocus: "a", active: true }),
+      gridDragFocusAddress({ source: "b", active: true }),
+    ], ["a", "b"]);
+    equal("captured focus wins over stale visible terminal focus", gridDragFocusAddress({
+      source: "b", originalFocus: "stale-visible", capturedFocus: "a", active: true,
+    }), "a");
+    equal("drag preview is a live terminal layout, not a generic card", [
+      gridPreviewLayout(null),
+      gridPreviewLayout("t3").children.map(child => child.content?.terminal || child.content?.props?.role),
+    ], [
+      null,
+      ["ghost-caption", "t3"],
+    ]);
+    equal("live preview centers over the drop tile and stays inside the viewport", [
+      gridGhostCardPosition({ x: 500, y: 100, width: 400, height: 400 }, { width: 1920, height: 1080 }),
+      gridGhostCardPosition({ x: 1800, y: 900, width: 200, height: 200 }, { width: 1920, height: 1080 }),
+    ], [
+      { x: 520, y: 180 },
+      { x: 1548, y: 828 },
+    ]);
+    equal("mouse reorder swaps the source and target panes", gridSwapAddress(moving, "a", "d").map(item => item.address),
+      ["d", "b", "c", "a"]);
+    equal("drop targets cover the whole pane body, not just 50% of the top bar", gridPaneBoundsTarget({
+      a: { x: 0, y: 38, width: 500, height: 26 },
+      b: { x: 504, y: 38, width: 500, height: 26 },
+      c: { x: 0, y: 300, width: 500, height: 26 },
+    }, { x: 700, y: 100 }), { address: "b", placement: "swap" });
+    equal("drop targets select the second row across the whole pane body", gridPaneBoundsTarget({
+      a: { x: 0, y: 38, width: 500, height: 26 },
+      b: { x: 504, y: 38, width: 500, height: 26 },
+      c: { x: 0, y: 300, width: 500, height: 26 },
+    }, { x: 250, y: 420 }), { address: "c", placement: "swap" });
+    equal("derived pane geometry covers the full grid", gridPaneGeometry(moving, {
+      width: 1000, height: 700,
+    }), {
+      a: { x: 4, y: 42, width: 494, height: 325 },
+      b: { x: 502, y: 42, width: 494, height: 325 },
+      c: { x: 4, y: 371, width: 494, height: 325 },
+      d: { x: 502, y: 371, width: 494, height: 325 },
+    });
+    const offsetGrid = gridPaneGeometry(moving, { width: 1000, height: 700 }, {
+      address: "d", bounds: { x: 504, y: 389, width: 490 }, focused: true,
+    });
+    equal("measured caption accounts for native top chrome and focus borders", offsetGrid, {
+      a: { x: 4, y: 74, width: 494, height: 309 },
+      b: { x: 502, y: 74, width: 494, height: 309 },
+      c: { x: 4, y: 387, width: 494, height: 309 },
+      d: { x: 502, y: 387, width: 494, height: 309 },
+    });
+    equal("measured grid does not target chrome or row gaps", [
+      gridPaneBoundsTarget(offsetGrid, { x: 700, y: 60 }),
+      gridPaneBoundsTarget(offsetGrid, { x: 700, y: 385 }),
+      gridPaneBoundsTarget(offsetGrid, { x: 700, y: 390 }),
+    ], [null, null, { address: "d", placement: "swap" }]);
+    equal("derived geometry targets a whole pane body", gridPaneBoundsTarget(gridPaneGeometry(moving, {
+      width: 1000, height: 700,
+    }), { x: 700, y: 500 }), { address: "d", placement: "swap" });
+    equal("drop targets honor a real measured pane body", gridPaneBoundsTarget({
+      a: { x: 0, y: 38, width: 500, height: 300 },
+    }, { x: 250, y: 300 }), { address: "a", placement: "swap" });
+    equal("mouse drag visual distinguishes hold and move", [
+      gridDragVisual({ source: "b", active: false }, "b"),
+      gridDragVisual({ source: "b", active: true }, "b"),
+      gridDragVisual({ source: "b", active: true }, "a"),
+    ], [
+      { held: true, dragging: false },
+      { held: true, dragging: true },
+      { held: false, dragging: false },
+    ]);
     equal("brand geometry", BRAND_GEOMETRY, {
       size: 256, center: 128, cells: 8, outer: 106, inner: 73, gap: 7,
       panes: [99, 132], paneSize: 25, paneRadius: 5,
