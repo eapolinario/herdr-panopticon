@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Drag pane captions to swap positions in the Panopticon grid. A native 360×240 floating preview shows the live source terminal over the drop target; the source caption shows **Moving** and the target caption shows **Swap**. Drop anywhere inside another pane to swap, or outside the tiles to cancel. The order is remembered locally and the originally focused terminal is restored on release.
+
+### Fixed
+- Snap the drag preview between panes instead of reopening its terminal on every pointer movement. Moving within a pane or grazing its edge no longer makes the terminal flash blank.
+- Keep drag handling and preview cleanup in the toolbar's runtime, so captions no longer open competing previews and retiring a preview cannot cancel the swap. Cancel a drag when the pointer returns without the held button.
+
 ## 0.6.0 — 2026-11-29
 
 ### Changed
